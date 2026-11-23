@@ -2,6 +2,7 @@ using Jellyfin.Plugin.MetaTube.Configuration;
 using MediaBrowser.Common.Plugins;
 #if __EMBY__
 using MediaBrowser.Common;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Drawing;
 
@@ -16,9 +17,25 @@ namespace Jellyfin.Plugin.MetaTube;
 #if __EMBY__
 public class Plugin : BasePluginSimpleUI<PluginConfiguration>, IHasThumbImage
 {
-    public Plugin(IApplicationHost applicationHost) : base(applicationHost)
+    private readonly string _javDbCookiePath;
+
+    public Plugin(IApplicationHost applicationHost, IApplicationPaths applicationPaths) : base(applicationHost)
     {
+        _javDbCookiePath = Path.Combine(applicationPaths.ProgramDataPath, "metatube-secrets", "javdb-cookie");
         Instance = this;
+    }
+
+    protected override bool OnOptionsSaving(PluginConfiguration options)
+    {
+        if (!base.OnOptionsSaving(options))
+            return false;
+
+        var cookie = options.JavDbCookie;
+        var clear = options.ClearJavDbCookie;
+        options.JavDbCookie = string.Empty;
+        options.ClearJavDbCookie = false;
+        JavDbCookieStore.Update(_javDbCookiePath, cookie, clear);
+        return true;
     }
 #else
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages

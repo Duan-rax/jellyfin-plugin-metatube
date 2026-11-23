@@ -34,6 +34,15 @@ public class PluginConfiguration : BasePluginConfiguration
     public string Token { get; set; } = string.Empty;
 
 #if __EMBY__
+    [DisplayName("JavDB Cookie")]
+    [Description("Optional signed-in Cookie header value (name=value; ...). Leave blank to keep the saved value. The value is hidden after saving.")]
+    [IsPassword]
+    public string JavDbCookie { get; set; } = string.Empty;
+
+    [DisplayName("Clear saved JavDB Cookie")]
+    [Description("Turn this on and save to return to anonymous JavDB searches.")]
+    public bool ClearJavDbCookie { get; set; }
+
     [DisplayName("Enable auto update")]
     [Description("Automatically update the plugin through scheduled tasks.")]
     public bool EnableAutoUpdate { get; set; } = true;
