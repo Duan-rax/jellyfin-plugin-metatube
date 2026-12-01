@@ -14,7 +14,7 @@ namespace Jellyfin.Plugin.MetaTube.Configuration;
 #if __EMBY__
 public class PluginConfiguration : EditableOptionsBase
 {
-    public override string EditorTitle => Plugin.Instance.Name;
+    public override string EditorTitle => Plugin.ProviderName;
 #else
 public class PluginConfiguration : BasePluginConfiguration
 {
@@ -32,6 +32,12 @@ public class PluginConfiguration : BasePluginConfiguration
     [Description("Access token for the MetaTube Server, or blank if no token is set by the backend.")]
 #endif
     public string Token { get; set; } = string.Empty;
+
+#if __EMBY__
+    [DisplayName("Enable auto update")]
+    [Description("Automatically update the plugin through scheduled tasks.")]
+    public bool EnableAutoUpdate { get; set; } = true;
+#endif
 
 #if __EMBY__
     [DisplayName("Enable collections")]
@@ -103,8 +109,8 @@ public class PluginConfiguration : BasePluginConfiguration
 #endif
     public string RawMovieProviderFilter
     {
-        get => _movieProviderFilter?.Any() == true ? string.Join(',', _movieProviderFilter) : string.Empty;
-        set => _movieProviderFilter = value?.Split(',').Select(s => s.Trim()).Where(s => s.Any())
+        get => string.Join(',', _movieProviderFilter);
+        set => _movieProviderFilter = (value ?? string.Empty).Split(',').Select(s => s.Trim()).Where(s => s.Any())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -113,7 +119,7 @@ public class PluginConfiguration : BasePluginConfiguration
         return _movieProviderFilter;
     }
 
-    private List<string> _movieProviderFilter;
+    private List<string> _movieProviderFilter = new();
 
 #if __EMBY__
     [DisplayName("Enable template")]
@@ -163,16 +169,44 @@ public class PluginConfiguration : BasePluginConfiguration
     public string GoogleApiKey { get; set; } = string.Empty;
 
 #if __EMBY__
+    [DisplayName("Google api url")]
+    [Description("Custom Google translate api url. (optional)")]
+    [VisibleCondition(nameof(TranslationEngine), ValueCondition.IsEqual, TranslationEngine.Google)]
+#endif
+    public string GoogleApiUrl { get; set; } = string.Empty;
+
+#if __EMBY__
     [DisplayName("DeepL api key")]
     [VisibleCondition(nameof(TranslationEngine), ValueCondition.IsEqual, TranslationEngine.DeepL)]
 #endif
     public string DeepLApiKey { get; set; } = string.Empty;
 
 #if __EMBY__
+    [DisplayName("DeepL api url")]
+    [Description("Custom DeepL-compatible api url. (optional)")]
+    [VisibleCondition(nameof(TranslationEngine), ValueCondition.IsEqual, TranslationEngine.DeepL)]
+#endif
+    public string DeepLApiUrl { get; set; } = string.Empty;
+
+#if __EMBY__
     [DisplayName("OpenAI api key")]
     [VisibleCondition(nameof(TranslationEngine), ValueCondition.IsEqual, TranslationEngine.OpenAi)]
 #endif
     public string OpenAiApiKey { get; set; } = string.Empty;
+
+#if __EMBY__
+    [DisplayName("OpenAI api url")]
+    [Description("Custom OpenAI-compatible api url. (optional)")]
+    [VisibleCondition(nameof(TranslationEngine), ValueCondition.IsEqual, TranslationEngine.OpenAi)]
+#endif
+    public string OpenAiApiUrl { get; set; } = string.Empty;
+
+#if __EMBY__
+    [DisplayName("OpenAI model")]
+    [Description("Custom OpenAI-compatible api model. (optional)")]
+    [VisibleCondition(nameof(TranslationEngine), ValueCondition.IsEqual, TranslationEngine.OpenAi)]
+#endif
+    public string OpenAiModel { get; set; } = string.Empty;
 
 #if __EMBY__
     [DisplayName("Enable title substitution")]
@@ -187,7 +221,7 @@ public class PluginConfiguration : BasePluginConfiguration
 #endif
     public string TitleRawSubstitutionTable
     {
-        get => _titleSubstitutionTable?.ToString();
+        get => _titleSubstitutionTable.ToString();
         set => _titleSubstitutionTable = SubstitutionTable.Parse(value);
     }
 
@@ -196,7 +230,7 @@ public class PluginConfiguration : BasePluginConfiguration
         return _titleSubstitutionTable;
     }
 
-    private SubstitutionTable _titleSubstitutionTable;
+    private SubstitutionTable _titleSubstitutionTable = new();
 
 #if __EMBY__
     [DisplayName("Enable actor substitution")]
@@ -211,7 +245,7 @@ public class PluginConfiguration : BasePluginConfiguration
 #endif
     public string ActorRawSubstitutionTable
     {
-        get => _actorSubstitutionTable?.ToString();
+        get => _actorSubstitutionTable.ToString();
         set => _actorSubstitutionTable = SubstitutionTable.Parse(value);
     }
 
@@ -220,7 +254,7 @@ public class PluginConfiguration : BasePluginConfiguration
         return _actorSubstitutionTable;
     }
 
-    private SubstitutionTable _actorSubstitutionTable;
+    private SubstitutionTable _actorSubstitutionTable = new();
 
 #if __EMBY__
     [DisplayName("Enable genre substitution")]
@@ -228,14 +262,14 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool EnableGenreSubstitution { get; set; } = false;
 
 #if __EMBY__
-    [DisplayName("Title substitution table")]
+    [DisplayName("Genre substitution table")]
     [Description(
         "One record per line, separated by equal signs. Leave the target genre blank to delete the source genre.")]
     [EditMultiline(5)]
 #endif
     public string GenreRawSubstitutionTable
     {
-        get => _genreSubstitutionTable?.ToString();
+        get => _genreSubstitutionTable.ToString();
         set => _genreSubstitutionTable = SubstitutionTable.Parse(value);
     }
 
@@ -244,5 +278,5 @@ public class PluginConfiguration : BasePluginConfiguration
         return _genreSubstitutionTable;
     }
 
-    private SubstitutionTable _genreSubstitutionTable;
+    private SubstitutionTable _genreSubstitutionTable = new();
 }

@@ -18,7 +18,7 @@ public class ActorImageProvider : BaseProvider, IRemoteImageProvider, IHasOrder
 #if __EMBY__
     public ActorImageProvider(ILogManager logManager) : base(logManager.CreateLogger<ActorImageProvider>())
 #else
-    public ActorImageProvider( ILogger<ActorImageProvider> logger) : base(logger)
+    public ActorImageProvider(ILogger<ActorImageProvider> logger) : base(logger)
 #endif
     {
     }
@@ -30,7 +30,7 @@ public class ActorImageProvider : BaseProvider, IRemoteImageProvider, IHasOrder
     public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
 #endif
     {
-        var pid = item.GetPid(Name);
+        var pid = item.GetPid(Plugin.ProviderId);
         if (string.IsNullOrWhiteSpace(pid.Id) || string.IsNullOrWhiteSpace(pid.Provider))
             return Enumerable.Empty<RemoteImageInfo>();
 

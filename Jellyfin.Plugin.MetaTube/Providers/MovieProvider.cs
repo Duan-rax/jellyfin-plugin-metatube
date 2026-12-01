@@ -1,32 +1,46 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Jellyfin.Plugin.MetaTube.Configuration;
 using Jellyfin.Plugin.MetaTube.Extensions;
+using Jellyfin.Plugin.MetaTube.Helpers;
 using Jellyfin.Plugin.MetaTube.Metadata;
 using Jellyfin.Plugin.MetaTube.Translation;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Providers;
-using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Providers;
 using MovieInfo = MediaBrowser.Controller.Providers.MovieInfo;
 #if __EMBY__
 using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
 
 #else
+using Jellyfin.Data.Enums;
 using Microsoft.Extensions.Logging;
 #endif
 
 namespace Jellyfin.Plugin.MetaTube.Providers;
 
-public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieInfo>, IHasOrder
+#if __EMBY__
+public partial class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieInfo>, IHasOrder, IHasMetadataFeatures
+#else
+public partial class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieInfo>, IHasOrder
+#endif
 {
     private const string AvBase = "AVBASE";
-    private const string GFriends = "GFriends";
+    private const string Gfriends = "Gfriends";
     private const string Rating = "JP-18+";
 
     private static readonly string[] AvBaseSupportedProviderNames = { "DUGA", "FANZA", "Getchu", "MGS" };
 
+    [GeneratedRegex(@"[\s\[\]\(\)【】（）]")]
+    private static partial Regex TitleNoiseRegex();
+
 #if __EMBY__
+    public MetadataFeatures[] Features => new[]
+        { MetadataFeatures.Collections, MetadataFeatures.Adult, MetadataFeatures.RequiredSetup };
+
     public MovieProvider(ILogManager logManager) : base(logManager.CreateLogger<MovieProvider>())
 #else
     public MovieProvider(ILogger<MovieProvider> logger) : base(logger)
@@ -37,12 +51,12 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
     public async Task<MetadataResult<Movie>> GetMetadata(MovieInfo info,
         CancellationToken cancellationToken)
     {
-        var pid = info.GetPid(Name);
+        var pid = info.GetPid(Plugin.ProviderId);
         if (string.IsNullOrWhiteSpace(pid.Id) || string.IsNullOrWhiteSpace(pid.Provider))
         {
             // Search movies and pick the first result.
             var firstResult = (await GetSearchResults(info, cancellationToken)).FirstOrDefault();
-            if (firstResult != null) pid = firstResult.GetPid(Name);
+            if (firstResult != null) pid = firstResult.GetPid(Plugin.ProviderId);
         }
 
         Logger.Info("Get movie info: {0}", pid.ToString());
@@ -75,8 +89,8 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
         // Distinct and clean blank list
         m.Genres = m.Genres?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray() ?? Array.Empty<string>();
         m.Actors = m.Actors?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray() ?? Array.Empty<string>();
-        m.PreviewImages = m.PreviewImages?.Where(
-            x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray() ?? Array.Empty<string>();
+        m.PreviewImages = m.PreviewImages?.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray() ??
+                          Array.Empty<string>();
 
         // Build parameters.
         var parameters = new Dictionary<string, string>
@@ -122,9 +136,11 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
         result.Item.SetPid(Name, m.Provider, m.Id, pid.Position);
 
         // Set trailer url.
-        result.Item.SetTrailerUrl(!string.IsNullOrWhiteSpace(m.PreviewVideoUrl)
+        var trailerUrl = !string.IsNullOrWhiteSpace(m.PreviewVideoUrl)
             ? m.PreviewVideoUrl
-            : m.PreviewVideoHlsUrl);
+            : m.PreviewVideoHlsUrl;
+        if (!string.IsNullOrWhiteSpace(trailerUrl))
+            result.Item.SetTrailerUrl(trailerUrl);
 
         // Set community rating.
         if (Configuration.EnableRatings)
@@ -132,7 +148,10 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
 
         // Add collection.
         if (Configuration.EnableCollections && !string.IsNullOrWhiteSpace(m.Series))
+        {
             result.Item.AddCollection(m.Series);
+            Logger.Info("Add Collection for movie {0} [{1}]", pid.ToString(), m.Series);
+        }
 
         // Add studio.
         if (!string.IsNullOrWhiteSpace(m.Maker))
@@ -155,19 +174,26 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
             result.AddPerson(new PersonInfo
             {
                 Name = m.Director,
+#if __EMBY__
                 Type = PersonType.Director
+#else
+                Type = PersonKind.Director
+#endif
             });
 
-        // Add actors.
-        foreach (var name in m.Actors ?? Enumerable.Empty<string>())
+        // Add actors, fetching their images concurrently.
+        var actors = (m.Actors ?? Enumerable.Empty<string>()).Select(name => new PersonInfo
         {
-            result.AddPerson(new PersonInfo
-            {
-                Name = name,
-                Type = PersonType.Actor,
-                ImageUrl = await GetActorImageUrl(name, cancellationToken)
-            });
-        }
+            Name = name,
+#if __EMBY__
+            Type = PersonType.Actor,
+#else
+            Type = PersonKind.Actor,
+#endif
+        }).ToList();
+        await Task.WhenAll(actors.Select(actor => SetActorImageUrl(actor, cancellationToken)));
+        foreach (var actor in actors)
+            result.AddPerson(actor);
 
         return result;
     }
@@ -175,7 +201,7 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
     public async Task<IEnumerable<RemoteSearchResult>> GetSearchResults(MovieInfo info,
         CancellationToken cancellationToken)
     {
-        var pid = info.GetPid(Name);
+        var pid = info.GetPid(Plugin.ProviderId);
 
         var searchResults = new List<MovieSearchResult>();
         if (string.IsNullOrWhiteSpace(pid.Id) || string.IsNullOrWhiteSpace(pid.Provider))
@@ -200,8 +226,8 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
                 // Filter out mismatched results.
                 searchResults.RemoveAll(m => !filter.Contains(m.Provider, StringComparer.OrdinalIgnoreCase));
                 // Reorder results by stable sort.
-                searchResults = searchResults.OrderBy(
-                    m => filter.FindIndex(s => s.Equals(m.Provider, StringComparison.OrdinalIgnoreCase))).ToList();
+                searchResults = searchResults.OrderBy(m =>
+                    filter.FindIndex(s => s.Equals(m.Provider, StringComparison.OrdinalIgnoreCase))).ToList();
             }
             else
             {
@@ -233,21 +259,37 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
         return results;
     }
 
-    private async Task<string> GetActorImageUrl(string name, CancellationToken cancellationToken)
+    private async Task SetActorImageUrl(PersonInfo actor, CancellationToken cancellationToken)
     {
         try
         {
-            // Use GFriends as actor image provider.
-            foreach (var actor in (await ApiClient.SearchActorAsync(name, GFriends, false, cancellationToken))
-                     .Where(actor => actor.Images?.Any() == true))
-                return actor.Images.First();
-        }
-        catch (Exception e)
-        {
-            Logger.Error("Get actor image error: {0} ({1})", name, e.Message);
-        }
+            var results = await ApiClient.SearchActorAsync(actor.Name, cancellationToken);
+            if (results?.Any() != true)
+            {
+                Logger.Warn("Actor not found: {0}", actor.Name);
+                return;
+            }
 
-        return string.Empty;
+            // Use the first result as the primary actor selection.
+            var firstResult = results.First();
+            if (firstResult.Images?.Any() == true)
+            {
+                actor.ImageUrl = ApiClient.GetPrimaryImageApiUrl(
+                    firstResult.Provider, firstResult.Id, firstResult.Images.First(), 0.5, true);
+                actor.SetPid(Name, firstResult.Provider, firstResult.Id);
+            }
+
+            // Use the Gfriends to update the actor profile image, if any.
+            foreach (var result in results.Where(result => result.Provider == Gfriends && result.Images?.Any() == true))
+            {
+                actor.ImageUrl = ApiClient.GetPrimaryImageApiUrl(
+                    result.Provider, result.Id, result.Images.First(), 0.5, true);
+            }
+        }
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            Logger.Error("Get actor image error: {0} ({1})", actor.Name, e.Message);
+        }
     }
 
     private async Task ConvertToRealActorNames(MovieSearchResult m, CancellationToken cancellationToken)
@@ -257,24 +299,57 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
         try
         {
             var searchResults = await ApiClient.SearchMovieAsync(m.Id, AvBase, cancellationToken);
-            if (!searchResults.Any())
+            if (searchResults?.Any() != true)
             {
                 Logger.Warn("Movie not found on AVBASE: {0}", m.Id);
+                return;
             }
-            else if (searchResults.Count > 1)
+
+            foreach (var result in searchResults)
             {
-                // Ignore multiple results to avoid ambiguity.
-                Logger.Warn("Multiple movies found on AVBASE: {0}", m.Id);
+                var similarity = CalculateTitleSimilarity(m, result);
+
+                Logger.Info("Calculate movie title similarity for {0} ({1}) and {2} ({3}): {4:0.00%}",
+                    m.Id, m.Provider, result.Id, result.Provider, similarity);
+
+                if (similarity >= 0.8)
+                {
+                    if (result.Actors?.Any() == true)
+                        m.Actors = result.Actors;
+                    return;
+                }
             }
-            else
-            {
-                var firstResult = searchResults.First();
-                if (firstResult.Actors?.Any() == true) m.Actors = firstResult.Actors;
-            }
+
+            Logger.Warn("No matching movie found on AVBASE for {0}", m.Id);
         }
-        catch (Exception e)
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
         {
             Logger.Error("Convert to real actor names error: {0} ({1})", m.Number, e.Message);
+        }
+    }
+
+    private static double CalculateTitleSimilarity(MovieSearchResult source, MovieSearchResult target)
+    {
+        var sourceKey = Normalize(source.Number + source.Title);
+        var targetKey = Normalize(target.Number + target.Title);
+
+        if (string.IsNullOrWhiteSpace(sourceKey) || string.IsNullOrWhiteSpace(targetKey))
+            return 0.0;
+
+        var distance = Levenshtein.Distance(sourceKey, targetKey);
+        var avgLength = (sourceKey.Length + targetKey.Length) / 2.0;
+        var similarity = 1.0 - distance / avgLength;
+
+        return Math.Clamp(similarity, 0.0, 1.0);
+
+        string Normalize(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s))
+                return string.Empty;
+
+            s = s.ToLowerInvariant();
+            s = TitleNoiseRegex().Replace(s, string.Empty);
+            return s.Trim();
         }
     }
 
@@ -285,7 +360,7 @@ public class MovieProvider : BaseProvider, IRemoteMetadataProvider<Movie, MovieI
             Logger.Info("Translate movie info language: {0} => {1}", m.Number, language);
             await TranslationHelper.TranslateAsync(m, language, cancellationToken);
         }
-        catch (Exception e)
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
         {
             Logger.Error("Translate error: {0}", e.Message);
         }

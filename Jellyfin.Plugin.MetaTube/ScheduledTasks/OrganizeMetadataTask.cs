@@ -16,7 +16,7 @@ using Jellyfin.Data.Enums;
 
 namespace Jellyfin.Plugin.MetaTube.ScheduledTasks;
 
-public class OrganizeMetadataTask : IScheduledTask
+public partial class OrganizeMetadataTask : IScheduledTask
 {
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger _logger;
@@ -35,19 +35,23 @@ public class OrganizeMetadataTask : IScheduledTask
     }
 #endif
 
-    public string Key => $"{Plugin.Instance.Name}OrganizeMetadata";
+    public string Key => $"{Plugin.ProviderName}OrganizeMetadata";
 
     public string Name => "Organize Metadata";
 
-    public string Description => $"Organizes video metadata provided by {Plugin.Instance.Name} in library.";
+    public string Description => $"Organizes video metadata provided by {Plugin.ProviderName} in library.";
 
-    public string Category => Plugin.Instance.Name;
+    public string Category => Plugin.ProviderName;
 
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
     {
         yield return new TaskTriggerInfo
         {
+#if __EMBY__
             Type = TaskTriggerInfo.TriggerDaily,
+#else
+            Type = TaskTriggerInfoType.DailyTrigger,
+#endif
             TimeOfDayTicks = TimeSpan.FromHours(3).Ticks
         };
     }
@@ -66,10 +70,10 @@ public class OrganizeMetadataTask : IScheduledTask
         {
             MediaTypes = new[] { MediaType.Video },
 #if __EMBY__
-            HasAnyProviderId = new[] { Plugin.Instance.Name },
+            HasAnyProviderId = new[] { Plugin.ProviderId },
             IncludeItemTypes = new[] { nameof(Movie) },
 #else
-            HasAnyProviderId = new Dictionary<string, string> { { Plugin.Instance.Name, string.Empty } },
+            HasAnyProviderId = new Dictionary<string, string> { { Plugin.ProviderId, string.Empty } },
             IncludeItemTypes = new[] { BaseItemKind.Movie }
 #endif
         }).ToList();
@@ -88,20 +92,20 @@ public class OrganizeMetadataTask : IScheduledTask
                 {
                     // Add `ChineseSubtitle` genre.
                     case true when !genres.Contains(ChineseSubtitle):
-                    {
-                        genres.Add(ChineseSubtitle);
-                        if (Plugin.Instance.Configuration.EnableBadges)
-                            await SetPrimaryImage(item, Plugin.Instance.Configuration.BadgeUrl, cancellationToken);
-                        break;
-                    }
+                        {
+                            genres.Add(ChineseSubtitle);
+                            if (Plugin.Instance.Configuration.EnableBadges)
+                                await SetPrimaryImage(item, Plugin.Instance.Configuration.BadgeUrl, cancellationToken);
+                            break;
+                        }
                     // Remove `ChineseSubtitle` genre.
                     case false when genres.Contains(ChineseSubtitle):
-                    {
-                        genres.RemoveAll(s => s.Equals(ChineseSubtitle));
-                        if (Plugin.Instance.Configuration.EnableBadges)
-                            await SetPrimaryImage(item, string.Empty, cancellationToken);
-                        break;
-                    }
+                        {
+                            genres.RemoveAll(s => s.Equals(ChineseSubtitle));
+                            if (Plugin.Instance.Configuration.EnableBadges)
+                                await SetPrimaryImage(item, string.Empty, cancellationToken);
+                            break;
+                        }
                 }
             }
             catch (Exception e)
@@ -141,10 +145,16 @@ public class OrganizeMetadataTask : IScheduledTask
 
     private const string ChineseSubtitle = "中文字幕";
 
+    [GeneratedRegex(@"[-_\s]")]
+    private static partial Regex TagSeparatorRegex();
+
+    [GeneratedRegex(@"\.(ch[ist]|zho?(-(cn|hk|sg|tw))?)\.(ass|srt|ssa|smi|sub|idx|psb|vtt)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ChineseSubtitleFileRegex();
+
     private static bool HasTag(string filename, string tag)
     {
-        var r = new Regex(@"[-_\s]", RegexOptions.Compiled);
-        return r.Split(filename).Contains(tag, StringComparer.OrdinalIgnoreCase);
+        return TagSeparatorRegex().Split(filename).Contains(tag, StringComparer.OrdinalIgnoreCase);
     }
 
     private static bool HasTag(string filename, params string[] tags)
@@ -168,8 +178,7 @@ public class OrganizeMetadataTask : IScheduledTask
 
     private static bool HasExternalChineseSubtitle(string basename, IEnumerable<string> files)
     {
-        var r = new Regex(@"\.(ch[ist]|zho?(-(cn|hk|sg|tw))?)\.(ass|srt|ssa|smi|sub|idx|psb|vtt)$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+        var r = ChineseSubtitleFileRegex();
         return files.Any(name => r.IsMatch(name) &&
                                  r.Replace(name, string.Empty)
                                      .Equals(basename, StringComparison.OrdinalIgnoreCase));
@@ -177,7 +186,7 @@ public class OrganizeMetadataTask : IScheduledTask
 
     private static async Task SetPrimaryImage(BaseItem item, string badge, CancellationToken cancellationToken)
     {
-        var pid = item.GetPid(Plugin.Instance.Name);
+        var pid = item.GetPid(Plugin.ProviderId);
         if (string.IsNullOrWhiteSpace(pid.Id) || string.IsNullOrWhiteSpace(pid.Provider))
             return;
 

@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-tags: true
+
+      - name: Generate version
+        id: version
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { version: inputVersion = '' } = context.payload.inputs;
+
+            const pad = (n) => String(n).padStart(2, '0');
+            const format = (d) =>
+              `${d.getUTCFullYear()}.${d.getUTCMonth() + 1}${pad(d.getUTCDate())}` +
+              `.${d.getUTCHours()}${pad(d.getUTCMinutes())}`;
+            const compare = (a, b) => {
+              const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+              return x.map((n, i) => n - y[i]).find((d) => d !== 0) ?? 0;
+            };
+
+            const now = new Date();
+            const version = inputVersion ? inputVersion.replace(/^v/, '') : `${format(now)}.0`;
+            const m = version.match(/^(\d{4})\.(\d{1,2})(\d{2})\.(\d{1,2})(\d{2})\.(\d{1,5})$/);
+            const [, year, month, day, hour, minute, build] = m ?? [];
+            const date = m && new Date(Date.UTC(year, month - 1, day, hour, minute));
+            if (!m || version !== `${format(date)}.${Number(build)}` || build > 65534) {
+              return core.setFailed(`Invalid version: ${inputVersion}`);
+            }
+            if (date > now.getTime() + 3600_000) {
+              return core.setFailed(`Version ${version} is more than 1 hour later than now in UTC`);
+            }
+
+            const tags = await exec.getExecOutput('git', ['tag', '--list', 'v*'], { silent: true });
+            const latest = tags.stdout
+              .split('\n')
+              .map((tag) => tag.slice(1))
+              .filter((v) => /^\d+\.\d+\.\d+\.\d+$/.test(v))
+              .sort(compare)
+              .at(-1);
+            if (latest && compare(version, latest) <= 0) {
+              return core.setFailed(`Version ${version} must be later than the latest v${latest}`);
+            }
+
+            core.setOutput('version', version);
+            await core.summary.addTable([
+              ['Version', `v${version}`],
+              ['Commit', context.sha],
+            ]).write();
+
+  release:
+    needs: version
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Build plugins
+        run: |
+          dotnet build --configuration Release -p:Version=$VERSION -p:ContinuousIntegrationBuild=true
+          dotnet build --configuration Release.Emby -p:Version=$VERSION -p:ContinuousIntegrationBuild=true
+
+      - name: Generate manifest
+        run: python3 scripts/manifest.py Jellyfin.Plugin.MetaTube/bin/Jellyfin.MetaTube@v$VERSION.zip
+
+      - name: Generate release notes
+        id: notes
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          args: --unreleased --tag v${{ env.VERSION }}
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Upload plugins
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          body_path: ${{ steps.notes.outputs.changelog }}
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            Jellyfin.Plugin.MetaTube/bin/Jellyfin.MetaTube@v${{ env.VERSION }}.zip
+            Jellyfin.Plugin.MetaTube/bin/Emby.MetaTube@v${{ env.VERSION }}.zip
+
+      - name: Publish manifest
+        run: |
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          git checkout --orphan dist
+          git rm -rf .
+          git add manifest.json
+          git commit -m "Auto Updated by Actions"
+          git push -f -u origin dist
